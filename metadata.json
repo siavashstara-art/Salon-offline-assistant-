@@ -1,0 +1,6 @@
+{
+  "name": "توانا — استودیو پروفایل زیبایی",
+  "description": "ابزار حرفه‌ای تنظیم و ذخیره محلی پروفایل‌های زیبایی تصویر با IndexedDB، بدون نیاز به سرور.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

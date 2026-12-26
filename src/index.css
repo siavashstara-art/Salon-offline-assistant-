@@ -1,0 +1,223 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Vazirmatn", "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-display: "Cormorant Garamond", "Vazirmatn", Georgia, serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  --color-obsidian: #0B0A09;
+  --color-espresso: #16120F;
+  --color-walnut: #231B15;
+  --color-bronze: #382B20;
+  --color-gold: #D4AF37;
+  --color-gold-hover: #E5C55C;
+  --color-champagne: #EAD9B7;
+  --color-ivory: #F5EFE6;
+  --color-sand: #C9BBA6;
+  --color-taupe: #9C8E79;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: var(--color-obsidian);
+    color: var(--color-ivory);
+    color-scheme: dark;
+  }
+
+  html[lang="en"] {
+    font-family: "Plus Jakarta Sans", "Vazirmatn", system-ui, sans-serif;
+  }
+
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    font-family: inherit;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Luxury Black-Gold-Espresso Slider */
+input[type="range"].studio-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 24px;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].studio-slider:focus {
+  outline: none;
+}
+
+input[type="range"].studio-slider::-webkit-slider-runnable-track {
+  width: 100%;
+  height: 2px;
+  border-radius: 999px;
+  background: transparent;
+}
+
+input[type="range"].studio-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -6px;
+  border-radius: 9999px;
+  background: #EAD9B7;
+  border: 2px solid #0B0A09;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), background-color 140ms ease;
+}
+
+input[type="range"].studio-slider:hover::-webkit-slider-thumb,
+input[type="range"].studio-slider:focus-visible::-webkit-slider-thumb {
+  transform: scale(1.2);
+  background: #D4AF37;
+}
+
+input[type="range"].studio-slider::-moz-range-track {
+  width: 100%;
+  height: 2px;
+  border-radius: 999px;
+  background: transparent;
+}
+
+input[type="range"].studio-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #EAD9B7;
+  border: 2px solid #0B0A09;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), background-color 140ms ease;
+}
+
+input[type="range"].studio-slider:hover::-moz-range-thumb,
+input[type="range"].studio-slider:focus-visible::-moz-range-thumb {
+  transform: scale(1.2);
+  background: #D4AF37;
+}
+
+/* Luxury surface harmony tokens applied cleanly without breaking contrast on badges/overlays */
+.tavana-surface {
+  background-color: #16120F;
+  border-color: #382B20;
+  color: #F5EFE6;
+}
+
+/* Harmonize existing light neutral utility classes inside dark studio wrapper cleanly */
+.tavana-luxe .bg-\[\#F6F6F7\] {
+  background-color: #0B0A09;
+}
+.tavana-luxe .bg-white,
+.tavana-luxe .bg-white\/95 {
+  background-color: #16120F;
+}
+.tavana-luxe .bg-\[\#FAFAFB\],
+.tavana-luxe .bg-\[\#F4F4F5\],
+.tavana-luxe .bg-\[\#ECECEE\] {
+  background-color: #1F1813;
+}
+.tavana-luxe .bg-\[\#EAEAEF\] {
+  background-color: #241C16;
+}
+.tavana-luxe .border-\[\#E4E4E7\],
+.tavana-luxe .border-\[\#D4D4D8\] {
+  border-color: #382B20;
+}
+.tavana-luxe .border-\[\#F4F4F5\] {
+  border-color: #2B2119;
+}
+.tavana-luxe .divide-\[\#E4E4E7\] > :not(:first-child) {
+  border-color: #382B20;
+}
+.tavana-luxe .divide-\[\#F4F4F5\] > :not(:first-child) {
+  border-color: #2B2119;
+}
+.tavana-luxe .text-\[\#111113\] {
+  color: #F5EFE6;
+}
+.tavana-luxe .text-\[\#52525B\] {
+  color: #C9BBA6;
+}
+.tavana-luxe .text-\[\#71717A\],
+.tavana-luxe .placeholder\:text-\[\#A1A1AA\]::placeholder {
+  color: #9C8E79;
+}
+/* Active accent controls: Champagne Gold #D4AF37 with crisp dark #0B0A09 ink */
+.tavana-luxe .bg-\[\#B83254\],
+.tavana-luxe .bg-\[\#B83254\].text-white {
+  background-color: #D4AF37;
+  color: #0B0A09;
+}
+.tavana-luxe .bg-\[\#B83254\] .text-white {
+  color: #0B0A09;
+}
+.tavana-luxe .hover\:bg-\[\#9E2746\]:hover {
+  background-color: #E5C55C;
+}
+.tavana-luxe .bg-\[\#B83254\]\/8,
+.tavana-luxe .bg-\[\#B83254\]\/10,
+.tavana-luxe .bg-\[\#B83254\]\/5 {
+  background-color: rgba(212, 175, 55, 0.14);
+}
+.tavana-luxe .border-\[\#B83254\],
+.tavana-luxe .border-\[\#B83254\]\/25 {
+  border-color: rgba(212, 175, 55, 0.6);
+}
+.tavana-luxe .text-\[\#B83254\],
+.tavana-luxe .text-\[\#9E2746\] {
+  color: #E5C55C;
+}
+.tavana-luxe .bg-\[\#111113\] {
+  background-color: #2A2018;
+  color: #F5EFE6;
+  border-color: #544030;
+}
+.tavana-luxe .hover\:bg-\[\#27272A\]:hover {
+  background-color: #36291F;
+}
+.tavana-luxe .hover\:bg-\[\#F4F4F5\]:hover {
+  background-color: #251C15;
+}
+.tavana-luxe .hover\:text-\[\#111113\]:hover {
+  color: #EAD9B7;
+}
+.tavana-luxe .hover\:border-\[\#111113\]:hover {
+  border-color: #D4AF37;
+}
+.tavana-luxe .hover\:border-\[\#A1A1AA\]:hover {
+  border-color: #8C7355;
+}
+.tavana-luxe .focus\:border-\[\#111113\]:focus {
+  border-color: #D4AF37;
+}
+.tavana-luxe input[type="text"],
+.tavana-luxe input[type="tel"],
+.tavana-luxe input[type="number"] {
+  background-color: #120E0B;
+  color: #F5EFE6;
+  border-color: #382B20;
+}
+.tavana-luxe table thead tr {
+  background-color: #1D1611;
+}
+.tavana-luxe table tbody tr:hover {
+  background-color: #1C1510;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

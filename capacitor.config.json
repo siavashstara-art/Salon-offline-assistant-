@@ -1,0 +1,13 @@
+{
+  "appId": "com.tavana.beautystudio",
+  "appName": "Tavana Studio",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  },
+  "plugins": {
+    "SplashScreen": {
+      "backgroundColor": "#0B0A09"
+    }
+  }
+}
