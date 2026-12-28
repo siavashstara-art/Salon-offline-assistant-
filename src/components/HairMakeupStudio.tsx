@@ -8,6 +8,7 @@ import {
   imageElementToPayload,
 } from "../lib/imageData";
 import { SAMPLE_PORTRAITS } from "../lib/presets";
+import { apiUrl } from "../lib/apiBase";
 
 interface HairMakeupStudioProps {
   sourceImage: HTMLImageElement | null;
@@ -141,7 +142,7 @@ export const HairMakeupStudio: React.FC<HairMakeupStudioProps> = ({
     setError(null);
     try {
       const payload = imageElementToPayload(sourceImage, 1024);
-      const response = await fetch("/api/hair-makeup", {
+      const response = await fetch(apiUrl("/api/hair-makeup"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

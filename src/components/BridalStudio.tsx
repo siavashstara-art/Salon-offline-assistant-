@@ -8,6 +8,7 @@ import {
 } from "../lib/imageData";
 import { SAMPLE_PORTRAITS } from "../lib/presets";
 import { loadImageElement } from "../lib/beautyEngine";
+import { apiUrl } from "../lib/apiBase";
 
 interface BridalStudioProps {
   onSendToStudio: (dataUrl: string, label: string) => void;
@@ -115,7 +116,7 @@ export const BridalStudio: React.FC<BridalStudioProps> = ({
     setIsGenerating(true);
     setError(null);
     try {
-      const response = await fetch("/api/bridal-scene", {
+      const response = await fetch(apiUrl("/api/bridal-scene"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

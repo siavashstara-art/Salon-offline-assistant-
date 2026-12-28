@@ -1,6 +1,7 @@
 import React, { useRef, useState } from "react";
 import { ArrowLeft, Download, Loader2, Share2, Trash2, Upload } from "lucide-react";
 import { Base64ImagePayload, downloadDataUrl, fileToPayload } from "../lib/imageData";
+import { apiUrl } from "../lib/apiBase";
 
 interface AvatarStudioProps {
   onSendToStudio: (dataUrl: string, label: string) => void;
@@ -130,7 +131,7 @@ export const AvatarStudio: React.FC<AvatarStudioProps> = ({
     setIsGenerating(true);
     setError(null);
     try {
-      const res = await fetch("/api/avatar-tryon", {
+      const res = await fetch(apiUrl("/api/avatar-tryon"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

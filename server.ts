@@ -214,9 +214,43 @@ function checkRateLimit(req: Request, res: Response): boolean {
   return true;
 }
 
+const DEFAULT_ALLOWED_ORIGINS = ["https://localhost"];
+const ENV_ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || "")
+  .split(",")
+  .map((o) => o.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
+const ALLOWED_ORIGIN_SET = new Set([...DEFAULT_ALLOWED_ORIGINS, ...ENV_ALLOWED_ORIGINS]);
+
 async function startServer() {
   const app = express();
   app.set("trust proxy", 1);
+
+  // Strict CORS on API routes: allow only https://localhost and ALLOWED_ORIGINS
+  app.use("/api", (req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin) {
+      const normalized = origin.replace(/\/+$/, "");
+      if (ALLOWED_ORIGIN_SET.has(normalized)) {
+        res.setHeader("Access-Control-Allow-Origin", normalized);
+        res.setHeader("Vary", "Origin");
+        res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
+        res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization");
+      } else {
+        if (req.method === "OPTIONS") {
+          res.status(403).end();
+          return;
+        }
+        res.status(403).json({ error: "Origin مجاز نیست." });
+        return;
+      }
+    }
+    if (req.method === "OPTIONS") {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   app.use(express.json({ limit: "25mb" }));
 
   // Health check
