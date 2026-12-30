@@ -9,14 +9,18 @@ import {
 } from "../lib/imageData";
 import { SAMPLE_PORTRAITS } from "../lib/presets";
 import { apiUrl } from "../lib/apiBase";
+import { getVerifiedAuthHeaders, ServerCredits } from "../lib/firebase";
+import { ConsentGate } from "./ConsentGate";
 
 interface HairMakeupStudioProps {
   sourceImage: HTMLImageElement | null;
+  isSignedIn: boolean;
+  onRequireAuth: () => void;
   onUploadFile: (file: File) => void;
   onSelectSample: (sampleId: string) => void;
   onSendToStudio: (dataUrl: string, label: string) => void;
   onNotify: (msg: string) => void;
-  onCreditUsed?: (label: string) => void;
+  onCreditUsed?: (label: string, credits?: ServerCredits) => void;
 }
 
 interface LookVariant {
@@ -60,6 +64,8 @@ const MAKEUP_LOOKS = [
 
 export const HairMakeupStudio: React.FC<HairMakeupStudioProps> = ({
   sourceImage,
+  isSignedIn,
+  onRequireAuth,
   onUploadFile,
   onSelectSample,
   onSendToStudio,
@@ -70,6 +76,33 @@ export const HairMakeupStudio: React.FC<HairMakeupStudioProps> = ({
   const [hairColorId, setHairColorId] = useState<string>("honey_blonde");
   const [makeupId, setMakeupId] = useState<string>("natural_daily");
   const [customNote, setCustomNote] = useState("");
+  const [consentConfirmed, setConsentConfirmed] = useState(false);
+  const [consultPackages, setConsultPackages] = useState([
+    {
+      id: "natural",
+      title: "پکیج طبیعی",
+      price: "۱٬۲۰۰٬۰۰۰ تومان",
+      haircutId: "curtain_bangs",
+      hairColorId: "chocolate_brown",
+      makeupId: "natural_daily",
+    },
+    {
+      id: "trend",
+      title: "پکیج ترند",
+      price: "۲٬۴۰۰٬۰۰۰ تومان",
+      haircutId: "bob_classic",
+      hairColorId: "caramel_ombre",
+      makeupId: "golden_bronze",
+    },
+    {
+      id: "glam",
+      title: "پکیج مجلسی",
+      price: "۳٬۵۰۰٬۰۰۰ تومان",
+      haircutId: "hollywood_waves",
+      hairColorId: "honey_blonde",
+      makeupId: "glam_evening",
+    },
+  ]);
 
   const [isGenerating, setIsGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -138,26 +171,35 @@ export const HairMakeupStudio: React.FC<HairMakeupStudioProps> = ({
       return;
     }
 
+    if (!consentConfirmed) {
+      setError("لطفاً ابتدا تأیید کنید همه افراد حاضر در عکس ۱۸ سال یا بیشتر دارند و موافق‌اند.");
+      return;
+    }
+
     setIsGenerating(true);
     setError(null);
     try {
+      const headers = await getVerifiedAuthHeaders();
       const payload = imageElementToPayload(sourceImage, 1024);
       const response = await fetch(apiUrl("/api/hair-makeup"), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({
           image: { data: payload.data, mimeType: payload.mimeType },
           haircutId,
           hairColorId,
           makeupId,
           customNote,
+          consentConfirmed: true,
         }),
       });
       const json = (await response.json()) as {
         imageDataUrl?: string;
+        credits?: ServerCredits;
         error?: string;
       };
       if (!response.ok || !json.imageDataUrl) {
+        if (response.status === 401) onRequireAuth();
         throw new Error(json.error || "اعمال تغییر مو و آرایش انجام نشد.");
       }
 
@@ -183,10 +225,17 @@ export const HairMakeupStudio: React.FC<HairMakeupStudioProps> = ({
       };
       setVariants((prev) => [created, ...prev]);
       setActiveVariantId(created.id);
-      onCreditUsed?.(`پرو مو و آرایش: ${label}`);
+      onCreditUsed?.(`پرو مو و آرایش: ${label}`, json.credits);
       onNotify("مدل جدید آماده مقایسه قبل و بعد است.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "خطا در ارتباط با سرور.");
+      if (err instanceof Error && err.message === "AUTH_REQUIRED") {
+        onRequireAuth();
+        setError("برای استفاده از پرو هوش مصنوعی، ابتدا وارد حساب کاربری خود شوید.");
+      } else if (err instanceof Error && err.message === "AUTH_UNVERIFIED") {
+        setError("حساب شما باید با ایمیل تأییدشده (گوگل) یا شماره موبایل احراز شده باشد.");
+      } else {
+        setError(err instanceof Error ? err.message : "خطا در ارتباط با سرور.");
+      }
     } finally {
       setIsGenerating(false);
     }
@@ -356,6 +405,59 @@ export const HairMakeupStudio: React.FC<HairMakeupStudioProps> = ({
           </div>
         )}
 
+        {/* 3-Look Mirror Consultation Strip */}
+        <div className="border-b border-[#E4E4E7] pb-4">
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-[#111113]">
+              مشاوره سریع ۳ مدل کنار آینه
+            </span>
+            <span className="text-[10px] text-[#71717A]">نام و قیمت قابل ویرایش</span>
+          </div>
+          <div className="grid grid-cols-3 gap-2">
+            {consultPackages.map((pkg, idx) => (
+              <div
+                key={pkg.id}
+                className="flex flex-col gap-1.5 rounded-lg border border-[#E4E4E7] bg-[#FAFAFB] p-2"
+              >
+                <input
+                  type="text"
+                  value={pkg.title}
+                  onChange={(e) =>
+                    setConsultPackages((prev) =>
+                      prev.map((p, i) => (i === idx ? { ...p, title: e.target.value } : p))
+                    )
+                  }
+                  aria-label="نام پکیج"
+                  className="w-full rounded border border-[#E4E4E7] bg-white px-1.5 py-1 text-[11px] font-semibold text-[#111113] focus:border-[#D4AF37] focus:outline-none"
+                />
+                <input
+                  type="text"
+                  value={pkg.price}
+                  onChange={(e) =>
+                    setConsultPackages((prev) =>
+                      prev.map((p, i) => (i === idx ? { ...p, price: e.target.value } : p))
+                    )
+                  }
+                  aria-label="قیمت پکیج"
+                  className="w-full rounded border border-[#E4E4E7] bg-white px-1.5 py-1 text-[10px] text-[#52525B] focus:border-[#D4AF37] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHaircutId(pkg.haircutId);
+                    setHairColorId(pkg.hairColorId);
+                    setMakeupId(pkg.makeupId);
+                    onNotify(`ترکیب «${pkg.title}» انتخاب شد.`);
+                  }}
+                  className="w-full rounded bg-[#111113] px-2 py-1 text-[10px] font-medium text-white hover:bg-[#27272A] cursor-pointer"
+                >
+                  انتخاب
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+
         {/* Haircuts */}
         <div>
           <span className="block text-xs font-semibold text-[#111113] mb-2.5">
@@ -444,6 +546,13 @@ export const HairMakeupStudio: React.FC<HairMakeupStudioProps> = ({
             className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-xs text-[#111113] placeholder:text-[#A1A1AA] focus:border-[#111113] focus:outline-none"
           />
         </div>
+
+        <ConsentGate
+          confirmed={consentConfirmed}
+          onChange={setConsentConfirmed}
+          isSignedIn={isSignedIn}
+          onRequireAuth={onRequireAuth}
+        />
 
         <button
           type="button"

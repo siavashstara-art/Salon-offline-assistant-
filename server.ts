@@ -1,8 +1,12 @@
 import "dotenv/config";
-import express, { Request, Response } from "express";
+import express, { NextFunction, Request, Response } from "express";
+import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { GoogleGenAI } from "@google/genai";
+import { App as FirebaseAdminApp, getApp, getApps, initializeApp } from "firebase-admin/app";
+import { getAuth } from "firebase-admin/auth";
+import { FieldValue, Firestore, getFirestore } from "firebase-admin/firestore";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -10,6 +14,302 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const ALLOWED_MIME = new Set(["image/jpeg", "image/png", "image/webp"]);
 const MAX_IMAGE_CHARS = 12_000_000; // ~9MB binary image
+
+const INITIAL_CREDITS = 10;
+const DAILY_CREDIT_CAP = 30;
+const CREDITS_COLLECTION = "credits";
+
+// Initialize Firebase Admin with projectId and explicit firestoreDatabaseId (no service account keys).
+function resolveFirebaseConfig(): { projectId: string | null; databaseId: string | null } {
+  let projectId = (process.env.FIREBASE_PROJECT_ID || process.env.GOOGLE_CLOUD_PROJECT || "").trim() || null;
+  let databaseId = (process.env.FIREBASE_DATABASE_ID || "").trim() || null;
+  if (projectId === "remixed-project-id") projectId = null;
+  if (databaseId === "remixed-firestore-database-id") databaseId = null;
+
+  const candidates = [
+    path.resolve(process.cwd(), "firebase-applet-config.json"),
+    path.resolve(__dirname, "firebase-applet-config.json"),
+    path.resolve(__dirname, "..", "firebase-applet-config.json"),
+  ];
+  for (const cfgPath of candidates) {
+    try {
+      if (!fs.existsSync(cfgPath)) continue;
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, "utf8")) as {
+        projectId?: unknown;
+        firestoreDatabaseId?: unknown;
+      };
+      if (!projectId) {
+        const pid = typeof parsed.projectId === "string" ? parsed.projectId.trim() : "";
+        if (pid && pid !== "remixed-project-id") projectId = pid;
+      }
+      if (!databaseId) {
+        const dbId = typeof parsed.firestoreDatabaseId === "string" ? parsed.firestoreDatabaseId.trim() : "";
+        if (dbId && dbId !== "remixed-firestore-database-id") databaseId = dbId;
+      }
+    } catch {
+      // Ignore malformed config candidate and try next
+    }
+  }
+  return { projectId, databaseId };
+}
+
+const { projectId: FIREBASE_PROJECT_ID, databaseId: FIREBASE_DATABASE_ID } = resolveFirebaseConfig();
+let adminApp: FirebaseAdminApp | null = null;
+let adminDb: Firestore | null = null;
+if (FIREBASE_PROJECT_ID) {
+  adminApp = getApps().length
+    ? getApp()
+    : initializeApp({ projectId: FIREBASE_PROJECT_ID });
+  adminDb =
+    FIREBASE_DATABASE_ID && FIREBASE_DATABASE_ID !== "(default)"
+      ? getFirestore(adminApp, FIREBASE_DATABASE_ID)
+      : getFirestore(adminApp);
+}
+
+interface CreditsSnapshot {
+  balance: number;
+  dailyUsed: number;
+  dailyCap: number;
+  initialCredits: number;
+  dayKey: string;
+}
+
+class CreditError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function todayUtcKey(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function toSafeNonNegInt(value: unknown, fallback = 0): number {
+  const num = typeof value === "number" && Number.isFinite(value) ? Math.floor(value) : fallback;
+  return num < 0 ? 0 : num;
+}
+
+function isFirestorePermissionError(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  const msg = err instanceof Error ? err.message : String(err);
+  return (
+    code === 7 ||
+    code === "permission-denied" ||
+    msg.includes("PERMISSION_DENIED") ||
+    msg.includes("Missing or insufficient permissions")
+  );
+}
+
+function formatCreditError(err: unknown): { status: number; message: string } {
+  if (err instanceof CreditError) {
+    return { status: err.status, message: err.message };
+  }
+  if (isFirestorePermissionError(err)) {
+    return {
+      status: 503,
+      message:
+        "سرور هنوز مجوز دسترسی به Firestore را ندارد. لطفاً نقش roles/datastore.user را به حساب سرویس پیش‌نمایش در IAM بدهید.",
+    };
+  }
+  return {
+    status: 503,
+    message: "خطا در بررسی موجودی اعتبار سرور. لطفاً لحظاتی دیگر دوباره تلاش کنید.",
+  };
+}
+
+async function readOrInitCredits(uid: string): Promise<CreditsSnapshot> {
+  if (!adminDb) {
+    throw new CreditError(503, "پیکربندی پایگاه‌داده اعتبار سرور کامل نیست.");
+  }
+  const db = adminDb;
+  const ref = db.collection(CREDITS_COLLECTION).doc(uid);
+  const dayKey = todayUtcKey();
+
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) {
+      tx.set(ref, {
+        uid,
+        balance: INITIAL_CREDITS,
+        dailyUsed: 0,
+        dayKey,
+        totalSpent: 0,
+        totalRefunded: 0,
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+      return {
+        balance: INITIAL_CREDITS,
+        dailyUsed: 0,
+        dailyCap: DAILY_CREDIT_CAP,
+        initialCredits: INITIAL_CREDITS,
+        dayKey,
+      };
+    }
+
+    const data = snap.data() || {};
+    const balance = toSafeNonNegInt(data.balance, 0);
+    const storedDayKey = typeof data.dayKey === "string" ? data.dayKey : "";
+    const dailyUsed = storedDayKey === dayKey ? toSafeNonNegInt(data.dailyUsed, 0) : 0;
+
+    if (storedDayKey !== dayKey) {
+      tx.update(ref, {
+        dailyUsed: 0,
+        dayKey,
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
+
+    return {
+      balance,
+      dailyUsed,
+      dailyCap: DAILY_CREDIT_CAP,
+      initialCredits: INITIAL_CREDITS,
+      dayKey,
+    };
+  });
+}
+
+async function reserveCredit(uid: string): Promise<CreditsSnapshot> {
+  if (!adminDb) {
+    throw new CreditError(503, "پیکربندی پایگاه‌داده اعتبار سرور کامل نیست.");
+  }
+  const db = adminDb;
+  const ref = db.collection(CREDITS_COLLECTION).doc(uid);
+  const dayKey = todayUtcKey();
+
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    const currentBalance = snap.exists
+      ? toSafeNonNegInt(snap.data()?.balance, 0)
+      : INITIAL_CREDITS;
+    const storedDayKey = snap.exists && typeof snap.data()?.dayKey === "string"
+      ? String(snap.data()?.dayKey)
+      : "";
+    const currentDailyUsed =
+      snap.exists && storedDayKey === dayKey
+        ? toSafeNonNegInt(snap.data()?.dailyUsed, 0)
+        : 0;
+
+    if (currentDailyUsed >= DAILY_CREDIT_CAP) {
+      throw new CreditError(
+        429,
+        "سقف مصرف روزانه اعتبار (۳۰ مورد) برای امروز تکمیل شده است."
+      );
+    }
+    if (currentBalance < 1) {
+      throw new CreditError(
+        402,
+        "موجودی اعتبار هوش مصنوعی شما کافی نیست."
+      );
+    }
+
+    const nextBalance = currentBalance - 1;
+    const nextDailyUsed = currentDailyUsed + 1;
+
+    if (!snap.exists) {
+      tx.set(ref, {
+        uid,
+        balance: nextBalance,
+        dailyUsed: nextDailyUsed,
+        dayKey,
+        totalSpent: 1,
+        totalRefunded: 0,
+        createdAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    } else {
+      tx.update(ref, {
+        balance: nextBalance,
+        dailyUsed: nextDailyUsed,
+        dayKey,
+        totalSpent: FieldValue.increment(1),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    }
+
+    return {
+      balance: nextBalance,
+      dailyUsed: nextDailyUsed,
+      dailyCap: DAILY_CREDIT_CAP,
+      initialCredits: INITIAL_CREDITS,
+      dayKey,
+    };
+  });
+}
+
+async function refundCredit(uid: string, reservedDayKey: string): Promise<void> {
+  if (!adminDb) return;
+  const db = adminDb;
+  const ref = db.collection(CREDITS_COLLECTION).doc(uid);
+  try {
+    await db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists) return;
+      const data = snap.data() || {};
+      const nextBalance = toSafeNonNegInt(data.balance, 0) + 1;
+      const sameDay = data.dayKey === reservedDayKey;
+      const nextDailyUsed = sameDay
+        ? Math.max(0, toSafeNonNegInt(data.dailyUsed, 0) - 1)
+        : toSafeNonNegInt(data.dailyUsed, 0);
+      tx.update(ref, {
+        balance: nextBalance,
+        ...(sameDay ? { dailyUsed: nextDailyUsed } : {}),
+        totalRefunded: FieldValue.increment(1),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
+    });
+  } catch (err) {
+    console.error(
+      "Credit refund failed:",
+      err instanceof Error ? err.message : String(err)
+    );
+  }
+}
+
+interface AuthedRequest extends Request {
+  authUid?: string;
+}
+
+async function requireVerifiedUser(
+  req: AuthedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  if (!adminApp) {
+    res.status(503).json({
+      error: "پیکربندی احراز هویت سرور کامل نیست. لطفاً پروژه Firebase را بررسی کنید.",
+    });
+    return;
+  }
+  const authHeader = req.headers.authorization || "";
+  const match = /^Bearer\s+(.+)$/i.exec(authHeader);
+  if (!match || !match[1].trim()) {
+    res.status(401).json({
+      error: "برای استفاده از قابلیت‌های هوش مصنوعی، ابتدا وارد حساب کاربری خود شوید.",
+    });
+    return;
+  }
+  try {
+    const decoded = await getAuth(adminApp).verifyIdToken(match[1].trim());
+    const signInProvider = decoded.firebase?.sign_in_provider;
+    const isVerified = decoded.email_verified === true || signInProvider === "phone";
+    if (!isVerified) {
+      res.status(403).json({
+        error: "حساب شما باید با ایمیل تأییدشده (گوگل) یا شماره موبایل احراز شده باشد.",
+      });
+      return;
+    }
+    req.authUid = decoded.uid;
+    next();
+  } catch {
+    res.status(401).json({
+      error: "نشست کاربری معتبر نیست یا منقضی شده است. لطفاً دوباره وارد شوید.",
+    });
+  }
+}
 
 const ai = new GoogleGenAI({
   apiKey: process.env.GEMINI_API_KEY,
@@ -145,6 +445,34 @@ interface UploadedImageInput {
   mimeType: string;
 }
 
+function matchesImageMagicBytes(data: string, mimeType: string): boolean {
+  const header = Buffer.from(data.slice(0, 32), "base64");
+  if (mimeType === "image/jpeg") {
+    return header.length >= 3 && header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff;
+  }
+  if (mimeType === "image/png") {
+    return (
+      header.length >= 8 &&
+      header[0] === 0x89 &&
+      header[1] === 0x50 &&
+      header[2] === 0x4e &&
+      header[3] === 0x47 &&
+      header[4] === 0x0d &&
+      header[5] === 0x0a &&
+      header[6] === 0x1a &&
+      header[7] === 0x0a
+    );
+  }
+  if (mimeType === "image/webp") {
+    return (
+      header.length >= 12 &&
+      header.toString("ascii", 0, 4) === "RIFF" &&
+      header.toString("ascii", 8, 12) === "WEBP"
+    );
+  }
+  return false;
+}
+
 function validateImage(raw: unknown, label: string): UploadedImageInput | null {
   if (!raw || typeof raw !== "object") return null;
   const obj = raw as Record<string, unknown>;
@@ -156,10 +484,23 @@ function validateImage(raw: unknown, label: string): UploadedImageInput | null {
   if (data.length > MAX_IMAGE_CHARS) {
     throw new Error(`حجم تصویر ${label} بیش از حد مجاز است.`);
   }
-  if (!/^[A-Za-z0-9+/=]+$/.test(data.slice(0, 128))) {
+  if (!/^[A-Za-z0-9+/=]+$/.test(data)) {
     throw new Error(`ساختار داده تصویر ${label} معتبر نیست.`);
   }
+  if (!matchesImageMagicBytes(data, mimeType)) {
+    throw new Error(`محتوای فایل تصویر ${label} با فرمت اعلام‌شده مطابقت ندارد.`);
+  }
   return { data, mimeType };
+}
+
+function requireConsent(req: Request, res: Response): boolean {
+  if (req.body?.consentConfirmed !== true) {
+    res.status(400).json({
+      error: "پیش از ارسال عکس، تأیید ۱۸ سال یا بیشتر و رضایت افراد حاضر در تصویر الزامی است.",
+    });
+    return false;
+  }
+  return true;
 }
 
 function sanitizeNote(raw: unknown): string {
@@ -194,15 +535,29 @@ function formatUpstreamError(err: unknown): { status: number; message: string } 
   };
 }
 
-// Real sliding-window rate limiter per IP (protects server-side API quota)
+// Sliding-window rate limiter keyed by verified uid (or IP fallback) with automatic memory pruning
 const requestBuckets = new Map<string, number[]>();
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_REQUESTS = 8;
+let lastBucketPruneAt = Date.now();
 
-function checkRateLimit(req: Request, res: Response): boolean {
-  const ip = req.ip || req.socket.remoteAddress || "unknown";
+function pruneExpiredBuckets(now: number): void {
+  if (now - lastBucketPruneAt < RATE_WINDOW_MS) return;
+  lastBucketPruneAt = now;
+  for (const [key, timestamps] of requestBuckets.entries()) {
+    const fresh = timestamps.filter((t) => now - t < RATE_WINDOW_MS);
+    if (fresh.length === 0) requestBuckets.delete(key);
+    else requestBuckets.set(key, fresh);
+  }
+}
+
+function checkRateLimit(req: AuthedRequest, res: Response): boolean {
+  const key = req.authUid
+    ? `uid:${req.authUid}`
+    : `ip:${req.ip || req.socket.remoteAddress || "unknown"}`;
   const now = Date.now();
-  const prev = (requestBuckets.get(ip) || []).filter((t) => now - t < RATE_WINDOW_MS);
+  pruneExpiredBuckets(now);
+  const prev = (requestBuckets.get(key) || []).filter((t) => now - t < RATE_WINDOW_MS);
   if (prev.length >= RATE_MAX_REQUESTS) {
     res.status(429).json({
       error: "تعداد درخواست‌ها در دقیقه به سقف مجاز رسید. لطفاً چند لحظه صبر کنید.",
@@ -210,7 +565,7 @@ function checkRateLimit(req: Request, res: Response): boolean {
     return false;
   }
   prev.push(now);
-  requestBuckets.set(ip, prev);
+  requestBuckets.set(key, prev);
   return true;
 }
 
@@ -221,16 +576,27 @@ const ENV_ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || "")
   .filter(Boolean);
 const ALLOWED_ORIGIN_SET = new Set([...DEFAULT_ALLOWED_ORIGINS, ...ENV_ALLOWED_ORIGINS]);
 
+function isSameOriginHost(origin: string, req: Request): boolean {
+  try {
+    const parsed = new URL(origin);
+    const forwardedHost = String(req.headers["x-forwarded-host"] || "").split(",")[0].trim();
+    const requestHost = (forwardedHost || req.headers.host || "").trim();
+    return Boolean(requestHost) && parsed.host.toLowerCase() === requestHost.toLowerCase();
+  } catch {
+    return false;
+  }
+}
+
 async function startServer() {
   const app = express();
   app.set("trust proxy", 1);
 
-  // Strict CORS on API routes: allow only https://localhost and ALLOWED_ORIGINS
+  // Strict CORS on API routes: allow https://localhost, ALLOWED_ORIGINS, and exact same-origin host
   app.use("/api", (req, res, next) => {
     const origin = req.headers.origin;
     if (origin) {
       const normalized = origin.replace(/\/+$/, "");
-      if (ALLOWED_ORIGIN_SET.has(normalized)) {
+      if (ALLOWED_ORIGIN_SET.has(normalized) || isSameOriginHost(normalized, req)) {
         res.setHeader("Access-Control-Allow-Origin", normalized);
         res.setHeader("Vary", "Origin");
         res.setHeader("Access-Control-Allow-Methods", "GET,POST,OPTIONS");
@@ -255,12 +621,29 @@ async function startServer() {
 
   // Health check
   app.get("/api/health", (_req, res) => {
-    res.json({ ok: true, hasKey: Boolean(process.env.GEMINI_API_KEY) });
+    res.json({
+      ok: true,
+      hasKey: Boolean(process.env.GEMINI_API_KEY),
+      authConfigured: Boolean(adminApp),
+      firestoreConfigured: Boolean(adminDb),
+    });
+  });
+
+  // Authoritative server-side credit balance (initial 10, daily cap 30)
+  app.get("/api/credits", requireVerifiedUser, async (req: AuthedRequest, res: Response) => {
+    try {
+      const credits = await readOrInitCredits(req.authUid!);
+      res.json(credits);
+    } catch (err) {
+      const { status, message } = formatCreditError(err);
+      res.status(status).json({ error: message });
+    }
   });
 
   // 1. Bridal & Groom Wedding Scene Composer
-  app.post("/api/bridal-scene", async (req: Request, res: Response) => {
+  app.post("/api/bridal-scene", requireVerifiedUser, async (req: AuthedRequest, res: Response) => {
     if (!checkRateLimit(req, res)) return;
+    if (!requireConsent(req, res)) return;
     try {
       if (!process.env.GEMINI_API_KEY) {
         res.status(403).json({
@@ -309,19 +692,36 @@ async function startServer() {
 
       inputBlocks.push({ type: "text", text: prompt });
 
-      const interaction = await ai.interactions.create({
-        model: "gemini-3.1-flash-lite-image",
-        input: inputBlocks,
-        response_format: {
-          type: "image",
-          aspect_ratio: aspectRatio,
-        },
-        store: false,
-      });
+      let reservedCredits: CreditsSnapshot;
+      try {
+        reservedCredits = await reserveCredit(req.authUid!);
+      } catch (creditErr) {
+        const { status, message } = formatCreditError(creditErr);
+        res.status(status).json({ error: message });
+        return;
+      }
 
-      const outImg = interaction.output_image;
-      if (!outImg?.data) {
-        res.status(502).json({ error: "مدل تصویری برنگرداند. لطفاً دوباره امتحان کنید." });
+      let outImg: { data?: string; mime_type?: string } | undefined;
+      try {
+        const interaction = await ai.interactions.create({
+          model: "gemini-3.1-flash-lite-image",
+          input: inputBlocks,
+          response_format: {
+            type: "image",
+            aspect_ratio: aspectRatio,
+          },
+          store: false,
+        });
+        outImg = interaction.output_image;
+        if (!outImg?.data) {
+          await refundCredit(req.authUid!, reservedCredits.dayKey);
+          res.status(502).json({ error: "مدل تصویری برنگرداند. اعتبار شما برگشت داده شد." });
+          return;
+        }
+      } catch (genErr) {
+        await refundCredit(req.authUid!, reservedCredits.dayKey);
+        const { status, message } = formatUpstreamError(genErr);
+        res.status(status).json({ error: `${message} اعتبار شما برگشت داده شد.` });
         return;
       }
 
@@ -329,6 +729,7 @@ async function startServer() {
       res.json({
         imageDataUrl: `data:${mimeType};base64,${outImg.data}`,
         mimeType,
+        credits: reservedCredits,
       });
     } catch (err) {
       const { status, message } = formatUpstreamError(err);
@@ -337,8 +738,9 @@ async function startServer() {
   });
 
   // 2. Salon Haircut, Hair Color & Makeup Virtual Try-On
-  app.post("/api/hair-makeup", async (req: Request, res: Response) => {
+  app.post("/api/hair-makeup", requireVerifiedUser, async (req: AuthedRequest, res: Response) => {
     if (!checkRateLimit(req, res)) return;
+    if (!requireConsent(req, res)) return;
     try {
       if (!process.env.GEMINI_API_KEY) {
         res.status(403).json({
@@ -375,21 +777,38 @@ async function startServer() {
 
       const prompt = `Photorealistic professional salon beauty edit on the provided portrait. Strictly preserve the exact same person's facial identity, eye shape, nose, jawline, ears, expression, head pose, neck, shoulders, clothing, and studio background unchanged. Apply ONLY the following realistic beauty changes: ${edits.join(". ")}. Keep realistic natural hair strands, skin pores, and original studio lighting direction seamlessly blended. No text, no borders, no watermarks.`;
 
-      const interaction = await ai.interactions.create({
-        model: "gemini-3.1-flash-lite-image",
-        input: [
-          { type: "image", data: image.data, mime_type: image.mimeType },
-          { type: "text", text: prompt },
-        ],
-        response_format: {
-          type: "image",
-        },
-        store: false,
-      });
+      let reservedCredits: CreditsSnapshot;
+      try {
+        reservedCredits = await reserveCredit(req.authUid!);
+      } catch (creditErr) {
+        const { status, message } = formatCreditError(creditErr);
+        res.status(status).json({ error: message });
+        return;
+      }
 
-      const outImg = interaction.output_image;
-      if (!outImg?.data) {
-        res.status(502).json({ error: "مدل تصویری برنگرداند. لطفاً دوباره امتحان کنید." });
+      let outImg: { data?: string; mime_type?: string } | undefined;
+      try {
+        const interaction = await ai.interactions.create({
+          model: "gemini-3.1-flash-lite-image",
+          input: [
+            { type: "image", data: image.data, mime_type: image.mimeType },
+            { type: "text", text: prompt },
+          ],
+          response_format: {
+            type: "image",
+          },
+          store: false,
+        });
+        outImg = interaction.output_image;
+        if (!outImg?.data) {
+          await refundCredit(req.authUid!, reservedCredits.dayKey);
+          res.status(502).json({ error: "مدل تصویری برنگرداند. اعتبار شما برگشت داده شد." });
+          return;
+        }
+      } catch (genErr) {
+        await refundCredit(req.authUid!, reservedCredits.dayKey);
+        const { status, message } = formatUpstreamError(genErr);
+        res.status(status).json({ error: `${message} اعتبار شما برگشت داده شد.` });
         return;
       }
 
@@ -397,6 +816,7 @@ async function startServer() {
       res.json({
         imageDataUrl: `data:${mimeType};base64,${outImg.data}`,
         mimeType,
+        credits: reservedCredits,
       });
     } catch (err) {
       const { status, message } = formatUpstreamError(err);
@@ -405,8 +825,9 @@ async function startServer() {
   });
 
   // 3. AI Fashion Avatar Virtual Try-On (Gallery Garment & Modest Editorial Categories)
-  app.post("/api/avatar-tryon", async (req: Request, res: Response) => {
+  app.post("/api/avatar-tryon", requireVerifiedUser, async (req: AuthedRequest, res: Response) => {
     if (!checkRateLimit(req, res)) return;
+    if (!requireConsent(req, res)) return;
     try {
       if (!process.env.GEMINI_API_KEY) {
         res.status(403).json({
@@ -462,19 +883,36 @@ async function startServer() {
 
       inputBlocks.push({ type: "text", text: prompt });
 
-      const interaction = await ai.interactions.create({
-        model: "gemini-3.1-flash-lite-image",
-        input: inputBlocks,
-        response_format: {
-          type: "image",
-          aspect_ratio: aspectRatio,
-        },
-        store: false,
-      });
+      let reservedCredits: CreditsSnapshot;
+      try {
+        reservedCredits = await reserveCredit(req.authUid!);
+      } catch (creditErr) {
+        const { status, message } = formatCreditError(creditErr);
+        res.status(status).json({ error: message });
+        return;
+      }
 
-      const outImg = interaction.output_image;
-      if (!outImg?.data) {
-        res.status(502).json({ error: "مدل تصویری برنگرداند. لطفاً دوباره امتحان کنید." });
+      let outImg: { data?: string; mime_type?: string } | undefined;
+      try {
+        const interaction = await ai.interactions.create({
+          model: "gemini-3.1-flash-lite-image",
+          input: inputBlocks,
+          response_format: {
+            type: "image",
+            aspect_ratio: aspectRatio,
+          },
+          store: false,
+        });
+        outImg = interaction.output_image;
+        if (!outImg?.data) {
+          await refundCredit(req.authUid!, reservedCredits.dayKey);
+          res.status(502).json({ error: "مدل تصویری برنگرداند. اعتبار شما برگشت داده شد." });
+          return;
+        }
+      } catch (genErr) {
+        await refundCredit(req.authUid!, reservedCredits.dayKey);
+        const { status, message } = formatUpstreamError(genErr);
+        res.status(status).json({ error: `${message} اعتبار شما برگشت داده شد.` });
         return;
       }
 
@@ -482,6 +920,7 @@ async function startServer() {
       res.json({
         imageDataUrl: `data:${mimeType};base64,${outImg.data}`,
         mimeType,
+        credits: reservedCredits,
       });
     } catch (err) {
       const { status, message } = formatUpstreamError(err);

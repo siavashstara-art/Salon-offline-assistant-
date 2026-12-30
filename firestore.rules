@@ -106,5 +106,10 @@ service cloud.firestore {
         allow delete: if isValidId(userId) && isValidId(profileId) && isOwner(userId);
       }
     }
+
+    // Server-managed AI credits (accessed exclusively via firebase-admin transactions)
+    match /credits/{userId} {
+      allow read, write: if false;
+    }
   }
 }

@@ -69,6 +69,49 @@
         }
       },
       "required": ["ownerId", "name", "params", "createdAt", "updatedAt"]
+    },
+    "UserCredits": {
+      "title": "UserCredits",
+      "description": "Server-managed AI credit balance and daily usage cap (Admin SDK only).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "balance": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "dailyUsed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 30
+        },
+        "dayKey": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "totalSpent": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "totalRefunded": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "balance", "dailyUsed", "dayKey", "totalSpent", "totalRefunded", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -79,6 +122,10 @@
     "/users/{userId}/profiles/{profileId}": {
       "schema": { "$ref": "#/entities/SavedBeautyProfile" },
       "description": "Private cloud-synced beauty presets owned by the authenticated user."
+    },
+    "/credits/{userId}": {
+      "schema": { "$ref": "#/entities/UserCredits" },
+      "description": "Server-only AI credits ledger managed exclusively via firebase-admin transactions."
     }
   }
 }

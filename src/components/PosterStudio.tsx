@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Download, Share2, Upload } from "lucide-react";
+import { Copy, Download, Share2, Upload } from "lucide-react";
 import { BeautyParams, WarpPins } from "../lib/beautyProfile";
 import { renderBeautyToCanvas } from "../lib/beautyEngine";
 import { OverlayState } from "../lib/accessoriesEngine";
@@ -21,6 +21,7 @@ interface PosterStudioProps {
   manualMaskMode: "blur" | "pixelate";
   overlay?: OverlayState;
   customBrandName?: string;
+  isAiSource?: boolean;
   onSelectSample: (sampleId: string) => void;
   onUploadFile: (file: File) => void;
   onNotify: (msg: string) => void;
@@ -52,6 +53,7 @@ export const PosterStudio: React.FC<PosterStudioProps> = ({
   manualMaskMode,
   overlay,
   customBrandName,
+  isAiSource = false,
   onSelectSample,
   onUploadFile,
   onNotify,
@@ -69,6 +71,11 @@ export const PosterStudio: React.FC<PosterStudioProps> = ({
   const [priceText, setPriceText] = useState("۲٬۸۵۰٬۰۰۰ تومان");
   const [badgeText, setBadgeText] = useState("۲۰٪ تخفیف ویژه");
   const [ctaText, setCtaText] = useState("سفارش از دایرکت");
+  const [contactText, setContactText] = useState("");
+  const [showAiBadge, setShowAiBadge] = useState<boolean>(isAiSource);
+  useEffect(() => {
+    if (isAiSource) setShowAiBadge(true);
+  }, [isAiSource]);
   const [accentColor, setAccentColor] = useState("#D4AF37");
   const [scrimStrength, setScrimStrength] = useState(65);
 
@@ -341,6 +348,39 @@ export const PosterStudio: React.FC<PosterStudioProps> = ({
         ctx.fillText(ctaText, w / 2, h - 101 * unit);
       }
     }
+
+    // Contact / booking line (optional) & AI transparency watermark
+    const footerItems: string[] = [];
+    if (contactText.trim()) footerItems.push(contactText.trim());
+    if (showAiBadge) footerItems.push("ساخته‌شده با هوش مصنوعی");
+    if (footerItems.length > 0) {
+      const footerLabel = footerItems.join("  ·  ");
+      ctx.font = font(21, 500);
+      const pillW = ctx.measureText(footerLabel).width + 44 * unit;
+      const pillH = 42 * unit;
+      const pillY = template === "editorial" ? h - Math.round(64 * unit) * 0.68 : 24 * unit;
+      const pillX = (w - pillW) / 2;
+      if (template === "overlay") {
+        ctx.fillStyle = "rgba(11,10,9,0.68)";
+        ctx.fillRect(pillX, h - 54 * unit, pillW, pillH);
+        ctx.fillStyle = "#EAD9B7";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(footerLabel, w / 2, h - 54 * unit + pillH / 2 + 1 * unit);
+      } else if (template === "editorial") {
+        ctx.fillStyle = "rgba(17,17,19,0.68)";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(footerLabel, w / 2, pillY + pillH / 2);
+      } else {
+        ctx.fillStyle = "rgba(11,10,9,0.72)";
+        ctx.fillRect(pillX, h - 48 * unit, pillW, 38 * unit);
+        ctx.fillStyle = "rgba(234,217,183,0.92)";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(footerLabel, w / 2, h - 28 * unit);
+      }
+    }
   };
 
   useEffect(() => {
@@ -370,9 +410,33 @@ export const PosterStudio: React.FC<PosterStudioProps> = ({
     priceText,
     badgeText,
     ctaText,
+    contactText,
+    showAiBadge,
     accentColor,
     scrimStrength,
   ]);
+
+  const handleCopyCaption = async () => {
+    const lines = [
+      brandName.trim() ? `✨ ${brandName.trim()}` : "",
+      headline.trim(),
+      subline.trim(),
+      badgeText.trim() ? `🔥 ${badgeText.trim()}` : "",
+      priceText.trim() ? `💰 ${priceText.trim()}` : "",
+      ctaText.trim() ? `📩 ${ctaText.trim()}` : "",
+      contactText.trim() ? `📞 ${contactText.trim()}` : "",
+      showAiBadge ? "ℹ️ بخشی از تصویر با هوش مصنوعی ساخته شده است." : "",
+      "",
+      "#زیبایی #مد_و_فشن #سالن_زیبایی #مزون #پیشنهاد_ویژه",
+    ].filter((line, idx, arr) => line !== "" || (idx > 0 && arr[idx - 1] !== ""));
+    const caption = lines.join("\n").trim();
+    try {
+      await navigator.clipboard.writeText(caption);
+      onNotify("کپشن تبلیغاتی آماده در کلیپ‌بورد کپی شد.");
+    } catch {
+      onNotify("کپی خودکار انجام نشد؛ لطفاً متن را دستی کپی کنید.");
+    }
+  };
 
   const handleDownloadPoster = () => {
     const exportCanvas = document.createElement("canvas");
@@ -454,6 +518,14 @@ export const PosterStudio: React.FC<PosterStudioProps> = ({
             >
               <Upload className="h-3.5 w-3.5" />
               <span>تعویض عکس</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopyCaption()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E4E4E7] bg-white px-3 py-1.5 text-xs font-medium text-[#111113] hover:bg-[#F4F4F5] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Copy className="h-3.5 w-3.5" />
+              <span>کپی کپشن</span>
             </button>
             <button
               type="button"
@@ -615,6 +687,29 @@ export const PosterStudio: React.FC<PosterStudioProps> = ({
               className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm text-[#111113] focus:border-[#111113] focus:outline-none"
             />
           </div>
+
+          <div>
+            <label className="block text-xs font-medium text-[#111113] mb-1">
+              شماره رزرو یا آیدی اینستاگرام (اختیاری)
+            </label>
+            <input
+              type="text"
+              value={contactText}
+              onChange={(e) => setContactText(e.target.value)}
+              placeholder="مثلاً: @tavana.salon · 09120000000"
+              className="w-full rounded-lg border border-[#E4E4E7] px-3 py-2 text-sm text-[#111113] placeholder:text-[#A1A1AA] focus:border-[#111113] focus:outline-none"
+            />
+          </div>
+
+          <label className="flex items-center gap-2.5 rounded-lg border border-[#E4E4E7] bg-[#FAFAFB] px-3 py-2.5 text-xs text-[#111113] cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={showAiBadge}
+              onChange={(e) => setShowAiBadge(e.target.checked)}
+              className="h-4 w-4 accent-[#D4AF37] cursor-pointer"
+            />
+            <span>درج برچسب «ساخته‌شده با هوش مصنوعی» روی پوستر</span>
+          </label>
         </div>
 
         {/* Accent Color & Scrim */}

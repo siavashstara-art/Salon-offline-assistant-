@@ -9,11 +9,15 @@ import {
 import { SAMPLE_PORTRAITS } from "../lib/presets";
 import { loadImageElement } from "../lib/beautyEngine";
 import { apiUrl } from "../lib/apiBase";
+import { getVerifiedAuthHeaders, ServerCredits } from "../lib/firebase";
+import { ConsentGate } from "./ConsentGate";
 
 interface BridalStudioProps {
+  isSignedIn: boolean;
+  onRequireAuth: () => void;
   onSendToStudio: (dataUrl: string, label: string) => void;
   onNotify: (msg: string) => void;
-  onCreditUsed?: (label: string) => void;
+  onCreditUsed?: (label: string, credits?: ServerCredits) => void;
 }
 
 interface GeneratedScene {
@@ -61,6 +65,8 @@ const RATIOS = [
 ] as const;
 
 export const BridalStudio: React.FC<BridalStudioProps> = ({
+  isSignedIn,
+  onRequireAuth,
   onSendToStudio,
   onNotify,
   onCreditUsed,
@@ -72,6 +78,7 @@ export const BridalStudio: React.FC<BridalStudioProps> = ({
   const [suitStyle, setSuitStyle] = useState<string>("classic_black");
   const [aspectRatio, setAspectRatio] = useState<string>("4:5");
   const [customNote, setCustomNote] = useState("");
+  const [consentConfirmed, setConsentConfirmed] = useState(false);
 
   const [isGenerating, setIsGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -113,12 +120,17 @@ export const BridalStudio: React.FC<BridalStudioProps> = ({
       setError("ابتدا عکس عروس را بارگذاری کنید یا از نمونه آماده استفاده نمایید.");
       return;
     }
+    if (!consentConfirmed) {
+      setError("لطفاً ابتدا تأیید کنید همه افراد حاضر در عکس ۱۸ سال یا بیشتر دارند و موافق‌اند.");
+      return;
+    }
     setIsGenerating(true);
     setError(null);
     try {
+      const headers = await getVerifiedAuthHeaders();
       const response = await fetch(apiUrl("/api/bridal-scene"), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({
           brideImage: { data: bride.data, mimeType: bride.mimeType },
           ...(groom
@@ -129,13 +141,16 @@ export const BridalStudio: React.FC<BridalStudioProps> = ({
           suitStyle,
           aspectRatio,
           customNote,
+          consentConfirmed: true,
         }),
       });
       const json = (await response.json()) as {
         imageDataUrl?: string;
+        credits?: ServerCredits;
         error?: string;
       };
       if (!response.ok || !json.imageDataUrl) {
+        if (response.status === 401) onRequireAuth();
         throw new Error(json.error || "ساخت تصویر عروسی انجام نشد.");
       }
 
@@ -149,10 +164,17 @@ export const BridalStudio: React.FC<BridalStudioProps> = ({
       };
       setResults((prev) => [created, ...prev]);
       setSelectedResultId(created.id);
-      onCreditUsed?.(`صحنه عروس و داماد: ${sceneLabel}`);
+      onCreditUsed?.(`صحنه عروس و داماد: ${sceneLabel}`, json.credits);
       onNotify("تصویر عروس و داماد با موفقیت ساخته شد.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "خطا در ارتباط با سرور.");
+      if (err instanceof Error && err.message === "AUTH_REQUIRED") {
+        onRequireAuth();
+        setError("برای ساخت صحنه عروس و داماد با هوش مصنوعی، ابتدا وارد حساب کاربری خود شوید.");
+      } else if (err instanceof Error && err.message === "AUTH_UNVERIFIED") {
+        setError("حساب شما باید با ایمیل تأییدشده (گوگل) یا شماره موبایل احراز شده باشد.");
+      } else {
+        setError(err instanceof Error ? err.message : "خطا در ارتباط با سرور.");
+      }
     } finally {
       setIsGenerating(false);
     }
@@ -500,6 +522,13 @@ export const BridalStudio: React.FC<BridalStudioProps> = ({
             />
           </div>
         </div>
+
+        <ConsentGate
+          confirmed={consentConfirmed}
+          onChange={setConsentConfirmed}
+          isSignedIn={isSignedIn}
+          onRequireAuth={onRequireAuth}
+        />
 
         <button
           type="button"

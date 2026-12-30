@@ -503,6 +503,8 @@ export interface RenderOptions {
   overlay?: OverlayState;
 }
 
+let manualMaskTmpCanvas: HTMLCanvasElement | null = null;
+
 export function renderBeautyToCanvas(
   source: HTMLImageElement | HTMLCanvasElement | HTMLVideoElement,
   target: HTMLCanvasElement,
@@ -810,14 +812,25 @@ export function renderBeautyToCanvas(
 
   // 4. Manual Freehand Privacy Brush Overlay (Pixelate or Blur painted regions)
   if (hasManualMask && options.manualMaskCanvas) {
-    const tmpMask = document.createElement("canvas");
-    tmpMask.width = width;
-    tmpMask.height = height;
-    const mCtx = tmpMask.getContext("2d");
+    if (!manualMaskTmpCanvas) {
+      manualMaskTmpCanvas = document.createElement("canvas");
+    }
+    if (manualMaskTmpCanvas.width !== width || manualMaskTmpCanvas.height !== height) {
+      manualMaskTmpCanvas.width = width;
+      manualMaskTmpCanvas.height = height;
+    }
+    const mCtx = manualMaskTmpCanvas.getContext("2d");
     if (mCtx) {
+      mCtx.clearRect(0, 0, width, height);
       mCtx.drawImage(options.manualMaskCanvas, 0, 0, width, height);
       const mData = mCtx.getImageData(0, 0, width, height).data;
-      const hasAnyStroke = mData.some((v, idx) => idx % 4 === 3 && v > 10);
+      let hasAnyStroke = false;
+      for (let idx = 3; idx < mData.length; idx += 4) {
+        if (mData[idx] > 10) {
+          hasAnyStroke = true;
+          break;
+        }
+      }
       if (hasAnyStroke) {
         const brushEffect =
           options.manualMaskMode === "blur"

@@ -14,7 +14,14 @@ type BillingCycle = "monthly" | "semiannual" | "annual";
 
 interface WalletModalProps {
   isOpen: boolean;
-  credits: number;
+  credits: number | null;
+  dailyUsed?: number;
+  dailyCap?: number;
+  loading?: boolean;
+  error?: string | null;
+  isSignedIn?: boolean;
+  onRefreshCredits?: () => void;
+  onRequireAuth?: () => void;
   transactions: WalletTx[];
   onClose: () => void;
   onRequestPlan: (planName: string, priceLabel: string) => void;
@@ -82,6 +89,13 @@ function formatPrice(
 export const WalletModal: React.FC<WalletModalProps> = ({
   isOpen,
   credits,
+  dailyUsed = 0,
+  dailyCap = 30,
+  loading = false,
+  error = null,
+  isSignedIn = false,
+  onRefreshCredits,
+  onRequireAuth,
   transactions,
   onClose,
   onRequestPlan,
@@ -126,20 +140,20 @@ export const WalletModal: React.FC<WalletModalProps> = ({
               "Unlimited local retouch, clinic warp & overlays",
               "Unlimited live face blur & pixelate privacy",
               "Unlimited 9:16 story poster PNG exports",
-              "10 starter demo AI credits",
+              "10 starter server AI credits (30/day cap)",
             ]
           : locale === "ar"
           ? [
               "تجميل، نحت الوجه، العدسات والإكسسوارات بلا حدود",
               "تمويه وتغطية الوجه بالبكسل بلا حدود",
               "تصميم وتصدير ستوري ٩:١٦ بلا حدود",
-              "١٠ أرصدة تجريبية للذكاء الاصطناعي",
+              "١٠ أرصدة ابتدائية للذكاء الاصطناعي من الخادم",
             ]
           : [
               "روتوش، اسکلپت کلینیک، لنز و اکسسوری نامحدود",
               "محو و پیکسلی کردن زنده صورت نامحدود",
               "خروجی نامحدود پوستر استوری ۹:۱۶",
-              "۱۰ اعتبار آزمایشی هوش مصنوعی",
+              "۱۰ اعتبار اولیه هوش مصنوعی در سرور (سقف روزانه ۳۰)",
             ],
       current: true,
     },
@@ -212,7 +226,16 @@ export const WalletModal: React.FC<WalletModalProps> = ({
     },
   ];
 
-  const creditText = locale === "en" ? String(credits) : toPersianDigits(credits);
+  const creditText =
+    credits === null
+      ? "—"
+      : locale === "en"
+      ? String(credits)
+      : toPersianDigits(credits);
+  const dailyText =
+    locale === "en"
+      ? `${dailyUsed} / ${dailyCap}`
+      : `${toPersianDigits(dailyUsed)} / ${toPersianDigits(dailyCap)}`;
 
   const cycleLabel: Record<BillingCycle, string> = {
     monthly: locale === "en" ? "Monthly" : locale === "ar" ? "شهري" : "ماهانه",
@@ -277,24 +300,74 @@ export const WalletModal: React.FC<WalletModalProps> = ({
             <div>
               <span className="block text-xs text-[#C9BBA6]">
                 {locale === "en"
-                  ? "Available Demo AI Credits"
+                  ? "Server AI Credit Balance"
                   : locale === "ar"
-                  ? "الرصيد التجريبي المتاح"
-                  : "موجودی اعتبار آزمایشی هوش مصنوعی"}
+                  ? "رصيد الذكاء الاصطناعي من الخادم"
+                  : "موجودی اعتبار سرور هوش مصنوعی"}
               </span>
-              <span className="font-mono text-2xl font-bold tabular-nums text-[#EAD9B7]">
-                {creditText}
-              </span>
+              <div className="flex items-baseline gap-2.5">
+                <span className="font-mono text-2xl font-bold tabular-nums text-[#EAD9B7]">
+                  {loading ? "..." : creditText}
+                </span>
+                {isSignedIn && credits !== null && (
+                  <span className="text-[11px] text-[#9C8E79]">
+                    {locale === "en"
+                      ? `Today: ${dailyText}`
+                      : locale === "ar"
+                      ? `اليوم: ${dailyText}`
+                      : `مصرف امروز: ${dailyText}`}
+                  </span>
+                )}
+              </div>
             </div>
           </div>
 
-          <span className="text-[11px] text-[#9C8E79]">
-            {locale === "en"
-              ? "1 credit per AI render · No live payment gateway connected yet"
-              : locale === "ar"
-              ? "رصيد واحد لكل صورة ذكاء اصطناعي · بوابة الدفع غير مربوطة بعد"
-              : "هر ساخت تصویر هوش مصنوعی = ۱ اعتبار · درگاه پرداخت بانکی هنوز متصل نیست"}
-          </span>
+          <div className="flex flex-col items-end gap-2">
+            {!isSignedIn ? (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onRequireAuth?.();
+                }}
+                className="rounded-lg border border-[#D4AF37] bg-[#D4AF37]/10 px-3 py-1.5 text-[11px] font-medium text-[#EAD9B7] hover:bg-[#D4AF37] hover:text-[#0B0A09] transition-colors cursor-pointer"
+              >
+                {locale === "en"
+                  ? "Sign in to load server balance"
+                  : locale === "ar"
+                  ? "سجّل الدخول لعرض الرصيد"
+                  : "ورود برای نمایش موجودی سرور"}
+              </button>
+            ) : (
+              onRefreshCredits && (
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={onRefreshCredits}
+                  className="rounded-lg border border-[#544030] bg-[#241C16] px-3 py-1.5 text-[11px] font-medium text-[#EAD9B7] hover:border-[#D4AF37] transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {loading
+                    ? locale === "en"
+                      ? "Syncing..."
+                      : "در حال دریافت..."
+                    : locale === "en"
+                    ? "Refresh Balance"
+                    : locale === "ar"
+                    ? "تحديث الرصيد"
+                    : "بروزرسانی از سرور"}
+                </button>
+              )
+            )}
+            <span className="text-[11px] text-[#9C8E79] text-end">
+              {error
+                ? error
+                : locale === "en"
+                ? "1 credit per AI render · Auto-refund on error · No payment gateway connected"
+                : locale === "ar"
+                ? "رصيد واحد لكل صورة · استرجاع تلقائي عند الخطأ · بوابة الدفع غير مربوطة"
+                : "هر ساخت تصویر = ۱ اعتبار · برگشت خودکار در صورت خطا · بدون درگاه پرداخت بانکی"}
+            </span>
+          </div>
         </div>
 
         {/* Billing Cycle Switch */}

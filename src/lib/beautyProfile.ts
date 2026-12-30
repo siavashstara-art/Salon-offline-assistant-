@@ -2,6 +2,7 @@
 // src/lib/beautyProfile.ts
 // پروفایل زیبایی محلی با IndexedDB — بدون سرور
 // ============================================================
+import { OverlayState, normalizeOverlayState } from "./accessoriesEngine";
 
 export type BackgroundMode = "none" | "blur" | "pixelate" | "replace";
 
@@ -69,6 +70,7 @@ export interface BeautyParams {
 export interface StoredBeautyProfile {
   name: string;
   params: BeautyParams;
+  overlay?: OverlayState;
   updated: number;
 }
 
@@ -238,7 +240,11 @@ export function normalizeParams(
 }
 
 export const BeautyProfile = {
-  async save(name: string, params: BeautyParams): Promise<boolean> {
+  async save(
+    name: string,
+    params: BeautyParams,
+    overlay?: OverlayState
+  ): Promise<boolean> {
     const cleanName = name.trim();
     if (!cleanName) throw new Error("نام پروفایل نمی‌تواند خالی باشد.");
     const db = await openDB();
@@ -247,6 +253,7 @@ export const BeautyProfile = {
       const record: StoredBeautyProfile = {
         name: cleanName,
         params: normalizeParams(params),
+        ...(overlay ? { overlay: normalizeOverlayState(overlay) } : {}),
         updated: Date.now(),
       };
       tx.objectStore(STORE).put(record);
@@ -264,6 +271,9 @@ export const BeautyProfile = {
         resolve({
           name: req.result.name,
           params: normalizeParams(req.result.params),
+          ...(req.result.overlay
+            ? { overlay: normalizeOverlayState(req.result.overlay) }
+            : {}),
           updated:
             typeof req.result.updated === "number"
               ? req.result.updated
@@ -282,6 +292,7 @@ export const BeautyProfile = {
         const items = (req.result || []).map((item: StoredBeautyProfile) => ({
           name: String(item.name),
           params: normalizeParams(item.params),
+          ...(item.overlay ? { overlay: normalizeOverlayState(item.overlay) } : {}),
           updated:
             typeof item.updated === "number" ? item.updated : Date.now(),
         }));
@@ -306,6 +317,7 @@ export const BeautyProfile = {
     entries: Array<{
       name: string;
       params: Partial<BeautyParams>;
+      overlay?: OverlayState;
       updated?: number;
     }>
   ): Promise<number> {
@@ -320,6 +332,7 @@ export const BeautyProfile = {
         store.put({
           name,
           params: normalizeParams(entry.params),
+          ...(entry.overlay ? { overlay: normalizeOverlayState(entry.overlay) } : {}),
           updated: typeof entry.updated === "number" ? entry.updated : Date.now(),
         });
         count += 1;

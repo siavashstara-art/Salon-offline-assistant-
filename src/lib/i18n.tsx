@@ -11,6 +11,7 @@ export interface Translations {
     bridal: string;
     poster: string;
     library: string;
+    salon: string;
   };
   saveProfile: string;
   editorTitle: string;
@@ -62,6 +63,7 @@ const DICTS: Record<Locale, Translations> = {
       bridal: "عروس و داماد",
       poster: "پوستر استوری",
       library: "پروفایل‌ها",
+      salon: "مدیریت سالن",
     },
     saveProfile: "ذخیره پروفایل",
     editorTitle: "ابزار ویرایش",
@@ -112,6 +114,7 @@ const DICTS: Record<Locale, Translations> = {
       bridal: "العروس والعريس",
       poster: "ملصق الستوري",
       library: "الملفات",
+      salon: "إدارة الصالون",
     },
     saveProfile: "حفظ الملف",
     editorTitle: "أدوات التعديل",
@@ -162,6 +165,7 @@ const DICTS: Record<Locale, Translations> = {
       bridal: "Bridal Suite",
       poster: "Story Poster",
       library: "Profiles",
+      salon: "Salon Desk",
     },
     saveProfile: "Save Profile",
     editorTitle: "Studio Controls",

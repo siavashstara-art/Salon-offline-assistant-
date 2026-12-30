@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Crosshair, Paintbrush, RotateCcw, Upload } from "lucide-react";
+import { Crosshair, Paintbrush, RotateCcw, ShieldCheck, Upload } from "lucide-react";
 import {
   BackdropId,
   BackgroundMode,
@@ -33,6 +33,7 @@ import { BridalStudio } from "./components/BridalStudio";
 import { HairMakeupStudio } from "./components/HairMakeupStudio";
 import { AuthModal } from "./components/AuthModal";
 import { AvatarStudio } from "./components/AvatarStudio";
+import { SalonManager } from "./components/SalonManager";
 import { WalletModal, WalletTx } from "./components/WalletModal";
 import {
   ACCESSORY_META,
@@ -40,6 +41,7 @@ import {
   LENS_COLORS,
   OverlayState,
   createDefaultOverlayState,
+  normalizeOverlayState,
 } from "./lib/accessoriesEngine";
 import { BUSINESS_MODES, BusinessModeId } from "./lib/businessModes";
 import { Locale, useI18n } from "./lib/i18n";
@@ -47,12 +49,14 @@ import { onAuthStateChanged, User } from "firebase/auth";
 import {
   auth,
   deleteCloudProfile,
+  fetchServerCredits,
   listCloudProfiles,
   saveCloudProfile,
+  ServerCredits,
   testFirestoreConnection,
 } from "./lib/firebase";
 
-type AppTab = "studio" | "avatar" | "hair" | "bridal" | "poster" | "library" | "compare";
+type AppTab = "studio" | "avatar" | "hair" | "bridal" | "poster" | "library" | "compare" | "salon";
 type InspectorTab = "retouch" | "clinic" | "background" | "accessories";
 
 const SEED_FLAG_KEY = "tavana_seeded_v1";
@@ -117,19 +121,12 @@ export default function App() {
     }
   });
 
-  // Honest local demo wallet state (credits deducted only on real AI responses)
-  const [walletCredits, setWalletCredits] = useState<number>(() => {
-    try {
-      const raw = window.localStorage.getItem(WALLET_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as { credits?: number };
-        if (typeof parsed.credits === "number") return Math.max(0, parsed.credits);
-      }
-    } catch {
-      // ignore
-    }
-    return 10;
-  });
+  // Server-authoritative AI credit balance (never stored/faked locally)
+  const [serverCredits, setServerCredits] = useState<number | null>(null);
+  const [dailyCreditsUsed, setDailyCreditsUsed] = useState<number>(0);
+  const [dailyCreditsCap, setDailyCreditsCap] = useState<number>(30);
+  const [creditsLoading, setCreditsLoading] = useState<boolean>(false);
+  const [creditsError, setCreditsError] = useState<string | null>(null);
   const [walletTx, setWalletTx] = useState<WalletTx[]>(() => {
     try {
       const raw = window.localStorage.getItem(WALLET_KEY);
@@ -148,6 +145,7 @@ export default function App() {
   const [isWalletModalOpen, setIsWalletModalOpen] = useState(false);
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
+  const [isAiSource, setIsAiSource] = useState(false);
 
   const [isWebcamActive, setIsWebcamActive] = useState(false);
   const [webcamError, setWebcamError] = useState<string | null>(null);
@@ -162,17 +160,17 @@ export default function App() {
     }, 2800);
   }, []);
 
-  // Persist wallet state
+  // Persist wallet activity notes only (credit balance always comes from server)
   useEffect(() => {
     try {
       window.localStorage.setItem(
         WALLET_KEY,
-        JSON.stringify({ credits: walletCredits, tx: walletTx.slice(0, 20) })
+        JSON.stringify({ tx: walletTx.slice(0, 20) })
       );
     } catch {
       // ignore
     }
-  }, [walletCredits, walletTx]);
+  }, [walletTx]);
 
   // Persist business preset & custom brand name
   useEffect(() => {
@@ -184,13 +182,58 @@ export default function App() {
     }
   }, [businessMode, customBrandName]);
 
-  const handleCreditUsed = useCallback((label: string) => {
-    setWalletCredits((prev) => Math.max(0, prev - 1));
-    setWalletTx((prev) => [
-      { id: `${Date.now()}`, label, delta: -1, at: Date.now() },
-      ...prev.slice(0, 19),
-    ]);
+  const refreshServerCredits = useCallback(async () => {
+    if (!auth.currentUser) {
+      setServerCredits(null);
+      setDailyCreditsUsed(0);
+      setCreditsError(null);
+      return;
+    }
+    setCreditsLoading(true);
+    setCreditsError(null);
+    try {
+      const state = await fetchServerCredits();
+      setServerCredits(state.balance);
+      setDailyCreditsUsed(state.dailyUsed);
+      setDailyCreditsCap(state.dailyCap);
+    } catch (err) {
+      setServerCredits(null);
+      setCreditsError(
+        err instanceof Error ? err.message : "دریافت موجودی از سرور انجام نشد."
+      );
+    } finally {
+      setCreditsLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    if (!authReady) return;
+    if (authUser) {
+      void refreshServerCredits();
+    } else {
+      setServerCredits(null);
+      setDailyCreditsUsed(0);
+      setCreditsError(null);
+    }
+  }, [authReady, authUser, refreshServerCredits]);
+
+  const handleCreditUsed = useCallback(
+    (label: string, credits?: ServerCredits) => {
+      if (credits && typeof credits.balance === "number") {
+        setServerCredits(credits.balance);
+        setDailyCreditsUsed(credits.dailyUsed);
+        setDailyCreditsCap(credits.dailyCap);
+        setCreditsError(null);
+      } else {
+        void refreshServerCredits();
+      }
+      setWalletTx((prev) => [
+        { id: `${Date.now()}`, label, delta: -1, at: Date.now() },
+        ...prev.slice(0, 19),
+      ]);
+    },
+    [refreshServerCredits]
+  );
 
   const handleRequestPlan = useCallback(
     (planName: string, priceLabel: string) => {
@@ -440,6 +483,7 @@ export default function App() {
   const handleSelectSample = useCallback(
     (sampleId: string) => {
       if (isWebcamActive) stopWebcam();
+      setIsAiSource(false);
       void loadSample(sampleId);
     },
     [isWebcamActive, stopWebcam, loadSample]
@@ -457,6 +501,7 @@ export default function App() {
       uploadObjectUrlRef.current = url;
       setSourceError(null);
       setActiveSampleId(null);
+      setIsAiSource(false);
       try {
         const img = await loadImageElement(url);
         setSourceImage(img);
@@ -480,6 +525,7 @@ export default function App() {
         setActiveProfileName(null);
         setIsBodyFraming(true);
         setPins(DEFAULT_BODY_PINS);
+        setIsAiSource(true);
         resetMaskForImage(img);
         setViewMode("split");
         setActiveTab("studio");
@@ -501,6 +547,7 @@ export default function App() {
         setParams(DEFAULT_PARAMS);
         setIsBodyFraming(true);
         setPins(DEFAULT_BODY_PINS);
+        setIsAiSource(true);
         resetMaskForImage(img);
         setActiveTab("poster");
         showNotice(`«${label}» آماده طراحی پوستر استوری و اشتراک‌گذاری است.`);
@@ -563,7 +610,7 @@ export default function App() {
 
   const handleSaveProfile = useCallback(
     async (name: string) => {
-      await BeautyProfile.save(name, params);
+      await BeautyProfile.save(name, params, overlay);
       if (authUser) {
         try {
           await saveCloudProfile(authUser.uid, name, params);
@@ -573,9 +620,9 @@ export default function App() {
       }
       await refreshProfiles();
       setActiveProfileName(name);
-      showNotice(`پروفایل «${name}» ذخیره شد.`);
+      showNotice(`پروفایل «${name}» (همراه با ماسک و اکسسوری‌ها) ذخیره شد.`);
     },
-    [params, authUser, refreshProfiles, showNotice]
+    [params, overlay, authUser, refreshProfiles, showNotice]
   );
 
   const handleLoadProfile = useCallback(
@@ -587,6 +634,9 @@ export default function App() {
       if (norm.warpPins) {
         setPins(norm.warpPins);
       }
+      if (target.overlay) {
+        setOverlay(normalizeOverlayState(target.overlay));
+      }
       setActiveProfileName(target.name);
       setActiveTab("studio");
       showNotice(`پروفایل «${target.name}» اعمال شد.`);
@@ -596,7 +646,7 @@ export default function App() {
 
   const handleOverwriteProfile = useCallback(
     async (name: string) => {
-      await BeautyProfile.save(name, params);
+      await BeautyProfile.save(name, params, overlay);
       if (authUser) {
         try {
           await saveCloudProfile(authUser.uid, name, params);
@@ -608,7 +658,7 @@ export default function App() {
       setActiveProfileName(name);
       showNotice(`پروفایل «${name}» با تنظیمات فعلی به‌روزرسانی شد.`);
     },
-    [params, authUser, refreshProfiles, showNotice]
+    [params, overlay, authUser, refreshProfiles, showNotice]
   );
 
   const handleDeleteProfile = useCallback(
@@ -724,6 +774,7 @@ export default function App() {
                 { id: "hair", label: t.nav.hair },
                 { id: "bridal", label: t.nav.bridal },
                 { id: "poster", label: t.nav.poster },
+                { id: "salon", label: t.nav.salon },
                 { id: "library", label: t.nav.library },
               ] as const
             ).map((item) => {
@@ -905,6 +956,51 @@ export default function App() {
                     {tabItem.label}
                   </button>
                 ))}
+              </div>
+
+              {/* One-Tap Privacy Pack */}
+              <div className="mt-3">
+                {(() => {
+                  const privacyActive =
+                    overlay.privacy.facePixelate || overlay.privacy.faceBlur;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (privacyActive) {
+                          setOverlay((prev) => ({
+                            ...prev,
+                            privacy: { ...prev.privacy, facePixelate: false, faceBlur: false },
+                          }));
+                          showNotice("بسته حریم خصوصی غیرفعال شد.");
+                        } else {
+                          setOverlay((prev) => ({
+                            ...prev,
+                            privacy: { ...prev.privacy, facePixelate: true, faceBlur: false },
+                          }));
+                          setParams((prev) => ({
+                            ...prev,
+                            bgMode: prev.bgMode === "none" ? "blur" : prev.bgMode,
+                            bgStrength: prev.bgMode === "none" ? 75 : prev.bgStrength,
+                          }));
+                          showNotice("حریم خصوصی یک‌ضربه فعال شد (پیکسل چهره + محو پس‌زمینه).");
+                        }
+                      }}
+                      className={`flex w-full items-center justify-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition-colors cursor-pointer ${
+                        privacyActive
+                          ? "border-[#D4AF37] bg-[#D4AF37] text-[#0B0A09]"
+                          : "border-[#382B20] bg-[#1D1611] text-[#EAD9B7] hover:border-[#D4AF37]"
+                      }`}
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        {privacyActive
+                          ? "حریم خصوصی یک‌ضربه فعال است (لغو)"
+                          : "حریم خصوصی یک‌ضربه (پیکسل صورت + بوکه)"}
+                      </span>
+                    </button>
+                  );
+                })()}
               </div>
 
               {/* Saved Profiles Quick Strip */}
@@ -1595,6 +1691,8 @@ export default function App() {
 
         {activeTab === "avatar" && (
           <AvatarStudio
+            isSignedIn={Boolean(authUser)}
+            onRequireAuth={() => setIsAuthModalOpen(true)}
             onSendToStudio={(dataUrl, label) =>
               void handleSendDataUrlToStudio(dataUrl, label)
             }
@@ -1609,6 +1707,8 @@ export default function App() {
         {activeTab === "hair" && (
           <HairMakeupStudio
             sourceImage={sourceImage}
+            isSignedIn={Boolean(authUser)}
+            onRequireAuth={() => setIsAuthModalOpen(true)}
             onUploadFile={handleUploadFile}
             onSelectSample={handleSelectSample}
             onSendToStudio={(dataUrl, label) =>
@@ -1621,6 +1721,8 @@ export default function App() {
 
         {activeTab === "bridal" && (
           <BridalStudio
+            isSignedIn={Boolean(authUser)}
+            onRequireAuth={() => setIsAuthModalOpen(true)}
             onSendToStudio={(dataUrl, label) =>
               void handleSendDataUrlToStudio(dataUrl, label)
             }
@@ -1643,6 +1745,7 @@ export default function App() {
             manualMaskMode={manualMaskMode}
             overlay={overlay}
             customBrandName={customBrandName.trim() || undefined}
+            isAiSource={isAiSource}
             onSelectSample={handleSelectSample}
             onUploadFile={handleUploadFile}
             onNotify={showNotice}
@@ -1662,6 +1765,13 @@ export default function App() {
             onExportAll={handleExportAll}
             onOpenSaveModal={() => setIsSaveModalOpen(true)}
             onOpenCompare={() => setActiveTab("compare")}
+          />
+        )}
+
+        {activeTab === "salon" && (
+          <SalonManager
+            brandName={customBrandName.trim() || undefined}
+            onNotify={showNotice}
           />
         )}
 
@@ -1698,13 +1808,18 @@ export default function App() {
           <div className="flex flex-wrap items-center gap-3">
             <button
               type="button"
-              onClick={() => setIsWalletModalOpen(true)}
+              onClick={() => {
+                setIsWalletModalOpen(true);
+                if (authUser) void refreshServerCredits();
+              }}
               className="rounded-lg border border-[#D4AF37]/45 bg-[#1D1611] px-3 py-1.5 text-[11px] font-medium text-[#EAD9B7] hover:border-[#D4AF37] transition-colors whitespace-nowrap cursor-pointer"
             >
               {t.walletBtn(
-                locale === "en"
-                  ? String(walletCredits)
-                  : toPersianDigits(walletCredits)
+                serverCredits === null
+                  ? "—"
+                  : locale === "en"
+                  ? String(serverCredits)
+                  : toPersianDigits(serverCredits)
               )}
             </button>
 
@@ -1769,7 +1884,14 @@ export default function App() {
       {/* Wallet & Pricing Modal */}
       <WalletModal
         isOpen={isWalletModalOpen}
-        credits={walletCredits}
+        credits={serverCredits}
+        dailyUsed={dailyCreditsUsed}
+        dailyCap={dailyCreditsCap}
+        loading={creditsLoading}
+        error={creditsError}
+        isSignedIn={Boolean(authUser)}
+        onRefreshCredits={() => void refreshServerCredits()}
+        onRequireAuth={() => setIsAuthModalOpen(true)}
         transactions={walletTx}
         onClose={() => setIsWalletModalOpen(false)}
         onRequestPlan={handleRequestPlan}

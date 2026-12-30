@@ -135,6 +135,62 @@ export function createDefaultOverlayState(): OverlayState {
   };
 }
 
+function clampOverlayNum(val: unknown, min: number, max: number, fallback: number): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+export function normalizeOverlayState(raw: unknown): OverlayState {
+  const base = createDefaultOverlayState();
+  if (!raw || typeof raw !== "object") return base;
+  const obj = raw as Partial<OverlayState>;
+
+  const nextAccessories = { ...base.accessories };
+  if (obj.accessories && typeof obj.accessories === "object") {
+    for (const key of Object.keys(base.accessories) as AccessoryId[]) {
+      const incoming = obj.accessories[key];
+      if (!incoming || typeof incoming !== "object") continue;
+      nextAccessories[key] = {
+        id: key,
+        enabled: Boolean(incoming.enabled),
+        x: clampOverlayNum(incoming.x, 0.02, 0.98, base.accessories[key].x),
+        y: clampOverlayNum(incoming.y, 0.02, 0.98, base.accessories[key].y),
+        scale: clampOverlayNum(incoming.scale, 0.4, 2.2, base.accessories[key].scale),
+        opacity: clampOverlayNum(incoming.opacity, 0.2, 1, base.accessories[key].opacity),
+      };
+    }
+  }
+
+  const validLensColors = new Set<LensColorId>(LENS_COLORS.map((c) => c.id));
+  const rawLens = obj.lens;
+  const nextLens: EyeLensState = rawLens && typeof rawLens === "object"
+    ? {
+        colorId: validLensColors.has(rawLens.colorId) ? rawLens.colorId : "none",
+        x: clampOverlayNum(rawLens.x, 0.05, 0.95, base.lens.x),
+        y: clampOverlayNum(rawLens.y, 0.05, 0.95, base.lens.y),
+        spread: clampOverlayNum(rawLens.spread, 0.02, 0.28, base.lens.spread),
+        size: clampOverlayNum(rawLens.size, 0.008, 0.06, base.lens.size),
+        opacity: clampOverlayNum(rawLens.opacity, 0.2, 0.9, base.lens.opacity),
+      }
+    : base.lens;
+
+  const rawPriv = obj.privacy;
+  const nextPrivacy: PrivacyOverlayState = rawPriv && typeof rawPriv === "object"
+    ? {
+        facePixelate: Boolean(rawPriv.facePixelate),
+        faceBlur: Boolean(rawPriv.faceBlur),
+        faceRadius: clampOverlayNum(rawPriv.faceRadius, 0.08, 0.35, base.privacy.faceRadius),
+        blockSize: Math.round(clampOverlayNum(rawPriv.blockSize, 6, 36, base.privacy.blockSize)),
+      }
+    : base.privacy;
+
+  return { accessories: nextAccessories, lens: nextLens, privacy: nextPrivacy };
+}
+
+let privacyTmpCanvas: HTMLCanvasElement | null = null;
+let privacyTinyCanvas: HTMLCanvasElement | null = null;
+
 /** Apply live privacy face mosaic or blur directly over a circular face zone. */
 export function applyFacePrivacyOverlay(
   ctx: CanvasRenderingContext2D,
@@ -151,24 +207,35 @@ export function applyFacePrivacyOverlay(
   const rx = width * privacy.faceRadius;
   const ry = height * privacy.faceRadius * 1.1;
 
-  const tmp = document.createElement("canvas");
-  tmp.width = width;
-  tmp.height = height;
-  const tCtx = tmp.getContext("2d");
+  if (!privacyTmpCanvas) {
+    privacyTmpCanvas = document.createElement("canvas");
+  }
+  if (privacyTmpCanvas.width !== width || privacyTmpCanvas.height !== height) {
+    privacyTmpCanvas.width = width;
+    privacyTmpCanvas.height = height;
+  }
+  const tCtx = privacyTmpCanvas.getContext("2d");
   if (!tCtx) return;
+  tCtx.clearRect(0, 0, width, height);
 
   if (privacy.facePixelate) {
     const step = Math.max(6, Math.round((privacy.blockSize / 16) * width * 0.025));
     const smallW = Math.max(4, Math.round(width / step));
     const smallH = Math.max(4, Math.round(height / step));
-    const tiny = document.createElement("canvas");
-    tiny.width = smallW;
-    tiny.height = smallH;
-    const tinyCtx = tiny.getContext("2d");
+    if (!privacyTinyCanvas) {
+      privacyTinyCanvas = document.createElement("canvas");
+    }
+    if (privacyTinyCanvas.width !== smallW || privacyTinyCanvas.height !== smallH) {
+      privacyTinyCanvas.width = smallW;
+      privacyTinyCanvas.height = smallH;
+    }
+    const tinyCtx = privacyTinyCanvas.getContext("2d");
     if (!tinyCtx) return;
+    tinyCtx.clearRect(0, 0, smallW, smallH);
     tinyCtx.drawImage(ctx.canvas, 0, 0, smallW, smallH);
     tCtx.imageSmoothingEnabled = false;
-    tCtx.drawImage(tiny, 0, 0, width, height);
+    tCtx.drawImage(privacyTinyCanvas, 0, 0, width, height);
+    tCtx.imageSmoothingEnabled = true;
   } else {
     tCtx.filter = `blur(${Math.max(10, Math.round(width * 0.028))}px)`;
     tCtx.drawImage(ctx.canvas, 0, 0);
@@ -179,7 +246,7 @@ export function applyFacePrivacyOverlay(
   ctx.beginPath();
   ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
   ctx.clip();
-  ctx.drawImage(tmp, 0, 0);
+  ctx.drawImage(privacyTmpCanvas, 0, 0);
   ctx.restore();
 }
 

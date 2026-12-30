@@ -2,12 +2,16 @@ import React, { useRef, useState } from "react";
 import { ArrowLeft, Download, Loader2, Share2, Trash2, Upload } from "lucide-react";
 import { Base64ImagePayload, downloadDataUrl, fileToPayload } from "../lib/imageData";
 import { apiUrl } from "../lib/apiBase";
+import { getVerifiedAuthHeaders, ServerCredits } from "../lib/firebase";
+import { ConsentGate } from "./ConsentGate";
 
 interface AvatarStudioProps {
+  isSignedIn: boolean;
+  onRequireAuth: () => void;
   onSendToStudio: (dataUrl: string, label: string) => void;
   onSendToPoster: (dataUrl: string, label: string) => void;
   onNotify: (msg: string) => void;
-  onCreditUsed?: (label: string) => void;
+  onCreditUsed?: (label: string, credits?: ServerCredits) => void;
 }
 
 interface GeneratedAvatar {
@@ -87,6 +91,8 @@ const RATIOS = [
 ] as const;
 
 export const AvatarStudio: React.FC<AvatarStudioProps> = ({
+  isSignedIn,
+  onRequireAuth,
   onSendToStudio,
   onSendToPoster,
   onNotify,
@@ -102,6 +108,7 @@ export const AvatarStudio: React.FC<AvatarStudioProps> = ({
   const [sceneId, setSceneId] = useState<string>("studio_luxury");
   const [aspectRatio, setAspectRatio] = useState<string>("9:16");
   const [customNote, setCustomNote] = useState("");
+  const [consentConfirmed, setConsentConfirmed] = useState(false);
 
   const [isGenerating, setIsGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -128,12 +135,17 @@ export const AvatarStudio: React.FC<AvatarStudioProps> = ({
       setError("لطفاً ابتدا عکس لباس را از گالری آپلود کنید یا یک دسته آماده انتخاب نمایید.");
       return;
     }
+    if (!consentConfirmed) {
+      setError("لطفاً ابتدا تأیید کنید همه افراد حاضر در عکس ۱۸ سال یا بیشتر دارند و موافق‌اند.");
+      return;
+    }
     setIsGenerating(true);
     setError(null);
     try {
+      const headers = await getVerifiedAuthHeaders();
       const res = await fetch(apiUrl("/api/avatar-tryon"), {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({
           ...(garment
             ? { garmentImage: { data: garment.data, mimeType: garment.mimeType } }
@@ -147,10 +159,16 @@ export const AvatarStudio: React.FC<AvatarStudioProps> = ({
           sceneId,
           aspectRatio,
           customNote,
+          consentConfirmed: true,
         }),
       });
-      const json = (await res.json()) as { imageDataUrl?: string; error?: string };
+      const json = (await res.json()) as {
+        imageDataUrl?: string;
+        credits?: ServerCredits;
+        error?: string;
+      };
       if (!res.ok || !json.imageDataUrl) {
+        if (res.status === 401) onRequireAuth();
         throw new Error(json.error || "ساخت تصویر آواتار انجام نشد.");
       }
 
@@ -164,10 +182,17 @@ export const AvatarStudio: React.FC<AvatarStudioProps> = ({
       };
       setResults((prev) => [created, ...prev]);
       setSelectedId(created.id);
-      onCreditUsed?.(`آواتار AI: ${outfitLabel}`);
+      onCreditUsed?.(`آواتار AI: ${outfitLabel}`, json.credits);
       onNotify("تصویر آواتار آماده ویرایش، افزودن اکسسوری و ساخت پوستر است.");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "خطا در ارتباط با سرور.");
+      if (err instanceof Error && err.message === "AUTH_REQUIRED") {
+        onRequireAuth();
+        setError("برای ساخت آواتار با هوش مصنوعی، ابتدا وارد حساب کاربری خود شوید.");
+      } else if (err instanceof Error && err.message === "AUTH_UNVERIFIED") {
+        setError("حساب شما باید با ایمیل تأییدشده (گوگل) یا شماره موبایل احراز شده باشد.");
+      } else {
+        setError(err instanceof Error ? err.message : "خطا در ارتباط با سرور.");
+      }
     } finally {
       setIsGenerating(false);
     }
@@ -583,6 +608,13 @@ export const AvatarStudio: React.FC<AvatarStudioProps> = ({
             className="w-full rounded-lg border border-[#382B20] bg-[#0F0C0A] px-3 py-2 text-xs text-[#F5EFE6] placeholder:text-[#7E705D] focus:border-[#D4AF37] focus:outline-none"
           />
         </div>
+
+        <ConsentGate
+          confirmed={consentConfirmed}
+          onChange={setConsentConfirmed}
+          isSignedIn={isSignedIn}
+          onRequireAuth={onRequireAuth}
+        />
 
         <button
           type="button"

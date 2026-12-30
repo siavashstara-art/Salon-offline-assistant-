@@ -25,6 +25,7 @@ import {
 } from "firebase/firestore";
 import firebaseConfig from "../../firebase-applet-config.json";
 import { BeautyParams, StoredBeautyProfile, normalizeParams } from "./beautyProfile";
+import { apiUrl } from "./apiBase";
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -77,7 +78,15 @@ export function handleFirestoreError(
         })) || [],
     },
   };
-  console.error("Firestore Error:", JSON.stringify(errInfo));
+  console.error(
+    "Firestore Error:",
+    JSON.stringify({
+      error: errInfo.error,
+      operationType: errInfo.operationType,
+      path: errInfo.path,
+      authenticated: Boolean(auth.currentUser),
+    })
+  );
   throw new Error(JSON.stringify(errInfo));
 }
 
@@ -145,6 +154,56 @@ export async function confirmIranPhoneOtp(
 
 export async function signOutUser(): Promise<void> {
   await signOut(auth);
+}
+
+/**
+ * Returns JSON + Bearer Authorization headers using the signed-in user's
+ * verified Firebase ID token. Throws "AUTH_REQUIRED" or "AUTH_UNVERIFIED".
+ */
+export async function getVerifiedAuthHeaders(): Promise<Record<string, string>> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error("AUTH_REQUIRED");
+  }
+  const hasPhoneProvider = user.providerData?.some((p) => p.providerId === "phone");
+  if (!user.emailVerified && !hasPhoneProvider) {
+    throw new Error("AUTH_UNVERIFIED");
+  }
+  const token = await user.getIdToken();
+  return {
+    "Content-Type": "application/json",
+    Authorization: `Bearer ${token}`,
+  };
+}
+
+export interface ServerCredits {
+  balance: number;
+  dailyUsed: number;
+  dailyCap: number;
+  initialCredits?: number;
+  dayKey?: string;
+}
+
+/** Fetches the user's authoritative AI credit balance from the server. */
+export async function fetchServerCredits(): Promise<ServerCredits> {
+  const headers = await getVerifiedAuthHeaders();
+  const res = await fetch(apiUrl("/api/credits"), {
+    method: "GET",
+    headers,
+  });
+  const data = (await res.json().catch(() => ({}))) as Partial<ServerCredits> & {
+    error?: string;
+  };
+  if (!res.ok || typeof data.balance !== "number") {
+    throw new Error(data.error || "دریافت موجودی اعتبار از سرور انجام نشد.");
+  }
+  return {
+    balance: Math.max(0, Math.floor(data.balance)),
+    dailyUsed: typeof data.dailyUsed === "number" ? Math.max(0, Math.floor(data.dailyUsed)) : 0,
+    dailyCap: typeof data.dailyCap === "number" ? Math.max(1, Math.floor(data.dailyCap)) : 30,
+    initialCredits: data.initialCredits,
+    dayKey: data.dayKey,
+  };
 }
 
 async function ensureUserAccountDoc(
